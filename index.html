@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="bn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dolphin Key Admin</title>
+<style>
+:root{color-scheme:dark;--line:#263451;--txt:#edf3ff;--muted:#9eacc7}
+*{box-sizing:border-box}body{margin:0;background:linear-gradient(145deg,#0b1020,#111b32);color:var(--txt);font:15px system-ui,Arial,sans-serif;min-height:100vh}
+main{max-width:1050px;margin:auto;padding:18px 12px 50px}.head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+h1{font-size:21px;margin:0}h2{font-size:17px;margin:0 0 14px}.muted{color:var(--muted);font-size:13px}.panel{background:#131b30;border:1px solid var(--line);border-radius:16px;padding:15px;margin:14px 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}label{display:block;color:var(--muted);font-size:13px;margin-bottom:6px}
+input,select{width:100%;padding:12px;border-radius:10px;border:1px solid var(--line);background:#0b1326;color:var(--txt)}
+button{border:0;border-radius:10px;padding:11px 15px;background:#5b8cff;color:#fff;font-weight:700;cursor:pointer}button:disabled{opacity:.5}.secondary{background:#293753}.danger{background:#a9364b}
+.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}.hidden{display:none!important}.status{margin-top:10px;color:var(--muted);white-space:pre-wrap;word-break:break-all}
+table{width:100%;border-collapse:collapse;min-width:680px}th,td{text-align:left;padding:11px 9px;border-bottom:1px solid var(--line);font-size:13px}.tablewrap{overflow:auto}
+.on{color:#39d6a0}.off{color:#ff657a}.log{padding:7px 0;border-bottom:1px solid var(--line);font-size:12px}
+</style>
+</head>
+<body>
+<main>
+<div class="head"><h1>🐬 Dolphin Key Admin</h1><div><span id="who" class="muted"></span> <button id="logout" class="secondary hidden">Logout</button></div></div>
+<form id="loginBox" class="panel">
+ <h2>Admin Login</h2>
+ <div class="grid"><div><label for="email">Email</label><input id="email" type="email" autocomplete="username" required></div><div><label for="password">Password</label><input id="password" type="password" autocomplete="current-password" required></div></div>
+ <div class="actions"><button id="login">Login</button></div><div id="loginMsg" class="status"></div>
+</form>
+<section id="app" class="hidden">
+ <div class="panel">
+  <h2>Create New Key</h2>
+  <div class="grid">
+   <div><label for="keyName">Key (খালি রাখলে অটো তৈরি হবে)</label><input id="keyName" placeholder="DOLPHIN-XXXX-XXXX-XXXX"></div>
+   <div><label for="deviceLimit">Device Limit</label><input id="deviceLimit" type="number" min="1" max="1000" value="1"></div>
+   <div><label for="expiry">Expiry (ফাঁকা = মেয়াদ নেই)</label><input id="expiry" type="datetime-local"></div>
+   <div><label for="initialStatus">Status</label><select id="initialStatus"><option value="true">Active</option><option value="false">Disabled</option></select></div>
+  </div>
+  <div class="actions"><button id="create">Create Key</button></div><div id="createMsg" class="status"></div>
+ </div>
+ <div class="panel">
+  <h2>Key List</h2><div class="actions"><button id="refresh" class="secondary">Refresh</button></div>
+  <div class="tablewrap"><table><thead><tr><th>KEY</th><th>DEVICES</th><th>EXPIRY</th><th>STATUS</th><th>ACTIONS</th></tr></thead><tbody id="keyRows"></tbody></table></div>
+ </div>
+ <div class="panel"><h2>Recent Admin Logs</h2><div id="logs"></div></div>
+</section>
+</main>
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { getDatabase, ref, get, set, update, remove, push, query, orderByChild, limitToLast, runTransaction } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyA8QGzkRXRrRNBOCaM8WX-AOa3-tx623F0",
+  authDomain: "dolphin-1acb6.firebaseapp.com",
+  databaseURL: "https://dolphin-1acb6-default-rtdb.firebaseio.com",
+  projectId: "dolphin-1acb6",
+  storageBucket: "dolphin-1acb6.firebasestorage.app",
+  messagingSenderId: "614035979908",
+  appId: "1:614035979908:web:30ba835e5ecee7574fccd1",
+  measurementId: "G-56CW4QBF8M"
+};
+const app = initializeApp(firebaseConfig), auth = getAuth(app), db = getDatabase(app);
+const $ = id => document.getElementById(id);
+const say = (id,msg) => $(id).textContent = msg;
+const esc = s => String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let notice = "";
+
+async function logAction(action,key){
+  try{ await set(push(ref(db,"logs")),{action,key,admin:auth.currentUser?.email||"",at:Date.now()}); }
+  catch(e){ console.warn(e); }
+}
+
+$("loginBox").onsubmit = async e => {
+  e.preventDefault(); notice=""; $("login").disabled=true; say("loginMsg","Logging in...");
+  try{ await signInWithEmailAndPassword(auth,$("email").value.trim(),$("password").value); $("password").value=""; }
+  catch(err){ say("loginMsg","Login failed: "+err.code); }
+  $("login").disabled=false;
+};
+$("logout").onclick = () => signOut(auth);
+
+onAuthStateChanged(auth, async user => {
+  $("app").classList.add("hidden");
+  $("loginBox").classList.toggle("hidden",!!user);
+  $("logout").classList.toggle("hidden",!user);
+  $("who").textContent = user ? user.email : "";
+  if(!user){ say("loginMsg",notice); return; }
+  try{
+    const snap = await get(ref(db,"admins/"+user.uid));
+    if(snap.val()!==true) throw Error("এই account Admin না। Database-এ admins/"+user.uid+" = true যোগ করো।");
+    $("app").classList.remove("hidden");
+    await refreshAll();
+  }catch(e){
+    notice = "Access error: "+e.message+"\nUID: "+user.uid;
+    await signOut(auth);
+  }
+});
+
+function makeKey(){
+  const chars="ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const s=[...crypto.getRandomValues(new Uint8Array(12))].map(n=>chars[n%32]).join("");
+  return "DOLPHIN-"+s.match(/.{4}/g).join("-");
+}
+
+$("create").onclick = async () => {
+  $("create").disabled=true;
+  try{
+    const key=($("keyName").value.trim()||makeKey()).toUpperCase().replace(/\s+/g,"");
+    const limit=Number($("deviceLimit").value);
+    if(!/^[A-Z0-9_-]{4,64}$/.test(key)) throw Error("Key-এ ৪-৬৪টি A-Z, 0-9, _ বা - ব্যবহার করো।");
+    if(!Number.isInteger(limit)||limit<1||limit>1000) throw Error("Device limit 1 থেকে 1000 হতে হবে।");
+    const date=$("expiry").value, expiresAt=date?new Date(date).getTime():0;
+    if(date&&!(expiresAt>Date.now())) throw Error("Expiry ভবিষ্যতের সময় হতে হবে।");
+    if((await get(ref(db,"keys/"+key))).exists()) throw Error("এই Key আগে থেকেই আছে।");
+    const data={active:$("initialStatus").value==="true",maxDevices:limit,expiresAt,createdAt:Date.now()};
+    const res=await runTransaction(ref(db,"keys/"+key), old => old===null ? data : undefined);
+    if(!res.committed) throw Error("এই Key আগে থেকেই আছে।");
+    await logAction("KEY_CREATED",key);
+    say("createMsg","Created: "+key); $("keyName").value="";
+    await refreshAll();
+  }catch(e){ say("createMsg","Error: "+e.message); }
+  $("create").disabled=false;
+};
+
+async function run(fn){
+  try{ await fn(); await refreshAll(); }
+  catch(e){ alert("Error: "+e.message); }
+}
+
+async function loadKeys(){
+  const data=(await get(ref(db,"keys"))).val()||{}, rows=$("keyRows");
+  const entries=Object.entries(data).sort((a,b)=>(b[1].createdAt||0)-(a[1].createdAt||0));
+  rows.innerHTML=entries.length?"":'<tr><td colspan="5">No keys found.</td></tr>';
+  for(const [key,v] of entries){
+    const expiry=Number(v.expiresAt||0), active=v.active===true, expired=expiry>0&&expiry<=Date.now();
+    const status=!active?"DISABLED":expired?"EXPIRED":"ACTIVE";
+    const tr=document.createElement("tr");
+    tr.innerHTML=`<td><b>${esc(key)}</b></td><td>${Object.keys(v.devices||{}).length}/${Number(v.maxDevices||1)}</td><td>${expiry?esc(new Date(expiry).toLocaleString()):"Never"}</td><td class="${status==="ACTIVE"?"on":"off"}">${status}</td><td><div class="actions" style="margin:0"><button class="secondary">Copy</button><button class="secondary">${active?"Disable":"Enable"}</button><button class="secondary">Reset Devices</button><button class="danger">Delete</button></div></td>`;
+    const [copy,toggle,reset,del]=tr.querySelectorAll("button");
+    copy.onclick=()=>navigator.clipboard.writeText(key).then(()=>copy.textContent="Copied");
+    toggle.onclick=()=>run(async()=>{await update(ref(db,"keys/"+key),{active:!active});await logAction(active?"KEY_DISABLED":"KEY_ENABLED",key);});
+    reset.onclick=()=>confirm("সব device reset করবে?")&&run(async()=>{await remove(ref(db,"keys/"+key+"/devices"));await logAction("DEVICES_RESET",key);});
+    del.onclick=()=>confirm("স্থায়ীভাবে delete করবে?")&&run(async()=>{await remove(ref(db,"keys/"+key));await logAction("KEY_DELETED",key);});
+    rows.appendChild(tr);
+  }
+}
+
+async function loadLogs(){
+  const data=(await get(query(ref(db,"logs"),orderByChild("at"),limitToLast(12)))).val()||{};
+  const arr=Object.values(data).sort((a,b)=>b.at-a.at);
+  $("logs").innerHTML=arr.length?arr.map(v=>`<div class="log">${esc(v.action)} — ${esc(v.key)} — ${esc(v.admin)} — ${esc(new Date(v.at).toLocaleString())}</div>`).join(""):"No logs yet.";
+}
+const refreshAll = () => Promise.all([loadKeys(),loadLogs()]);
+$("refresh").onclick = () => run(async()=>{});
+</script>
+</body>
+</html>
